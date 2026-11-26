@@ -124,6 +124,7 @@ footer{font-size:14px;color:var(--muted);text-align:center;padding:8px 0 26px}
       <label for="q">Rechercher un dossier</label>
       <input id="q" placeholder="Nom du client ou commune" autocomplete="off">
       <p class="state" id="dcount" style="margin-top:10px"></p>
+      <div class="row tabs" id="dfiltres" style="margin-top:10px;gap:8px" aria-label="Filtrer les dossiers"></div>
       <div class="row" style="margin-top:10px"><button class="primary" type="button" id="dnew">Créer un dossier</button><button type="button" id="dciv" aria-pressed="false"></button></div>
     </div>
     <div class="card" id="dlist"></div>
@@ -516,15 +517,31 @@ function archiverDossier(id,oui){
   }).catch(function(e){fail(String(e.message),cibleMsg);});
 }
 var filtreCivilite=false;
+var filtreDossier="tous";
 function renderDossiers(){
   if(!dossiers.length){$("#dlist").innerHTML='<p class="sub">Aucun dossier chargé pour l’instant.</p>';$("#dcount").textContent="";if($("#dciv"))$("#dciv").textContent="";return;}
   var q=norm(($("#q")&&$("#q").value||"").trim());
   var sansCiv=dossiers.filter(function(d){return !estArchive(d)&&!d.civilite&&!estSociete(d.client);}).length;
 
+  var groupes=[
+    {id:"tous",label:"Tous",filtre:function(d){return true;}},
+    {id:"cours",label:"En cours",filtre:function(d){return !estArchive(d)&&(d.statut==="À faire"||d.statut==="Envoyé");}},
+    {id:"acceptes",label:"Acceptés à réaliser",filtre:function(d){return !estArchive(d)&&d.statut==="Accepté";}},
+    {id:"refuses",label:"Refusés",filtre:function(d){return !estArchive(d)&&d.statut==="Refusé";}}
+  ];
+  if($("#dfiltres"))$("#dfiltres").innerHTML=groupes.map(function(g){
+    var n=dossiers.filter(g.filtre).length;
+    return '<button type="button" data-df="'+g.id+'" aria-pressed="'+(filtreDossier===g.id)+'">'+g.label+' ('+n+')</button>';
+  }).join("");
+  Array.prototype.forEach.call($("#dfiltres").querySelectorAll("button"),function(b){
+    b.onclick=function(){filtreDossier=b.dataset.df;renderDossiers();};
+  });
   var bouton=$("#dciv");
   if(bouton){bouton.textContent="Civilité à compléter ("+sansCiv+")";bouton.setAttribute("aria-pressed",filtreCivilite?"true":"false");bouton.className=filtreCivilite?"primary":"";bouton.disabled=sansCiv===0&&!filtreCivilite;}
+  var groupe=(groupes.filter(function(g){return g.id===filtreDossier;})[0]||groupes[0]);
   var liste=dossiers.filter(function(d){
-    if(estArchive(d))return false;             /* les dossiers archivés sortent de la liste */
+    if(estArchive(d))return false;
+    if(!groupe.filtre(d))return false;
     if(filtreCivilite&&(d.civilite||estSociete(d.client)))return false;
     if(!q)return true;
     return norm(d.client+" "+(d.commune||"")+" "+(d.travaux||"")).indexOf(q)>=0;
@@ -575,6 +592,7 @@ function champDossier(d){
     +'</div>'
     +'<div style="margin-top:10px"><label for="fcmt">Commentaire</label><input id="fcmt" type="text" maxlength="200" placeholder="à remplir" value="'+esc(d.commentaire||"")+'"></div>'
     +'<label class="chk"><input id="fr" type="checkbox"'+(d.relanceFaite==="Oui"?" checked":"")+"> Relance déjà effectuée</label>"
+    +'<label class="chk"><input id="freal" type="checkbox"'+(d.realise==="Oui"?" checked":"")+"> Chantier réalisé — classer dans les archives</label>"
     +'<div style="border-top:1px solid var(--line);margin-top:12px;padding-top:12px">'
     +'<p class="sub" style="margin:0 0 8px"><strong>Commande de matériel</strong></p>'
     +'<div class="grid"><div><label for="fcom">Commande passée le</label><input id="fcom" type="date" value="'+esc((d.commande||{}).faite||"")+'"></div>'
@@ -605,6 +623,7 @@ function lireChamps(base){
   if($("#fcmt"))d.commentaire=$("#fcmt").value.trim();
   if($("#frp"))d.realisePar=$("#frp").value.trim();
   d.relanceFaite=$("#fr").checked?"Oui":"";
+  if($("#freal"))d.realise=$("#freal").checked?"Oui":"";
   var c=$("#fcom"),cp=$("#fcomprev"),cd=$("#fcomdelai"),cr=$("#fcomrecue");
   if(c&&cp&&cd&&cr){
     d.commande={faite:c.value||null,livraisonPrevue:cp.value||null,delaiSecours:Number(cd.value||10),recue:cr.checked};
@@ -771,7 +790,11 @@ function ouvrirDossier(id){
     var modifie=lireChamps(d),msg=$("#dmsg");
     $("#dsave").disabled=true;
     saveDossiers(function(liste){
-      for(var i=0;i<liste.length;i++)if(liste[i].id===id)liste[i]=Object.assign(liste[i],modifie);
+      for(var i=0;i<liste.length;i++)if(liste[i].id===id){
+        liste[i]=Object.assign(liste[i],modifie);
+        if(modifie.realise==="Oui"&&!liste[i].archive){liste[i].archive=true;liste[i].archiveLe=today();}
+        if(modifie.realise!=="Oui"&&liste[i].archive&&liste[i].archiveLe===today()){liste[i].archive=false;liste[i].archiveLe=null;}
+      }
     }).then(function(){
       dlg.close();
       toast("Dossier "+modifie.client+" enregistré sur OneDrive.");
@@ -785,7 +808,11 @@ function ouvrirDossier(id){
     var oui=!estArchive(d);
     var modifie=lireChamps(d);          /* ne pas perdre une saisie en cours */
     saveDossiers(function(liste){
-      for(var i=0;i<liste.length;i++)if(liste[i].id===id)liste[i]=Object.assign(liste[i],modifie);
+      for(var i=0;i<liste.length;i++)if(liste[i].id===id){
+        liste[i]=Object.assign(liste[i],modifie);
+        if(modifie.realise==="Oui"&&!liste[i].archive){liste[i].archive=true;liste[i].archiveLe=today();}
+        if(modifie.realise!=="Oui"&&liste[i].archive&&liste[i].archiveLe===today()){liste[i].archive=false;liste[i].archiveLe=null;}
+      }
     }).then(function(){
       dlg.close();
       return archiverDossier(id,oui);
